@@ -1,0 +1,14 @@
+# Build artifacts (make clean removes these too)
+*.o
+*.a
+*.so
+tests/test_p1
+tests/test_p2
+frontends/libretro/test_harness
+*.zip
+__pycache__/
+
+# Internal records, not part of the public tree
+WORKLOG_*.md
+VK_AUDIT_*.md
+PUBLICATION_*.md

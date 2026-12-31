@@ -1,0 +1,419 @@
+diff --git a/config.def.h b/config.def.h
+index 094ef48..4b2cc42 100644
+--- a/config.def.h
++++ b/config.def.h
+@@ -725,7 +725,12 @@
+  * If video_force_aspect is not set, X/Y will be integer scaled independently.
+  * Overscale rounds up instead of down, default is downscale.
+  */
++#if defined(PSP) && !defined(HAVE_DYNAMIC)
++/* Muze1500: 320x200 at 1x on the 480x272 screen. */
++#define DEFAULT_SCALE_INTEGER true
++#else
+ #define DEFAULT_SCALE_INTEGER false
++#endif
+ #define DEFAULT_SCALE_INTEGER_AXIS 0
+ #define DEFAULT_SCALE_INTEGER_SCALING 0
+ 
+@@ -734,7 +739,10 @@
+ /* 1:1 PAR */
+ #define DEFAULT_ASPECT_RATIO_AUTO false
+ 
+-#if defined(_XBOX360) || defined(__PS3__)
++#if defined(PSP) && !defined(HAVE_DYNAMIC)
++/* Muze1500: 1:1 PAR (8:5 DAR for 320x200). */
++#define DEFAULT_ASPECT_RATIO_IDX ASPECT_RATIO_SQUARE
++#elif defined(_XBOX360) || defined(__PS3__)
+ #define DEFAULT_ASPECT_RATIO_IDX ASPECT_RATIO_16_9
+ #elif defined(PSP) || defined(_3DS) || defined(HAVE_LIBNX) || defined(VITA)
+ #define DEFAULT_ASPECT_RATIO_IDX ASPECT_RATIO_CORE
+@@ -781,7 +789,13 @@
+ #define DEFAULT_CORE_SUGGEST_ALWAYS false
+ 
+ /* Initialise file browser with the last used start directory */
++#if defined(PSP) && !defined(HAVE_DYNAMIC)
++/* Static single-core PSP build: remember the content folder
++ * across restarts (see menu_cbs_ok.c persistence). */
++#define DEFAULT_USE_LAST_START_DIRECTORY true
++#else
+ #define DEFAULT_USE_LAST_START_DIRECTORY false
++#endif
+ 
+ #define DEFAULT_OVERLAY_BEHIND_MENU false
+ 
+@@ -956,12 +970,17 @@
+ #endif
+ 
+ #define DEFAULT_MENU_SHOW_ONLINE_UPDATER true
+-#if defined(HAVE_LAKKA) || defined(VITA)
++#if defined(HAVE_LAKKA) || defined(VITA) || (defined(PSP) && !defined(HAVE_DYNAMIC))
++/* Static single-core PSP build: no core switching/updating. */
+ #define DEFAULT_MENU_SHOW_CORE_UPDATER false
+ #else
+ #define DEFAULT_MENU_SHOW_CORE_UPDATER true
+ #endif
++#if defined(PSP) && !defined(HAVE_DYNAMIC)
++#define DEFAULT_MENU_SHOW_LOAD_CORE false
++#else
+ #define DEFAULT_MENU_SHOW_LOAD_CORE true
++#endif
+ #define DEFAULT_MENU_SHOW_LOAD_CONTENT true
+ #ifdef HAVE_CDROM
+ #define DEFAULT_MENU_SHOW_LOAD_DISC true
+@@ -1191,8 +1210,10 @@
+ #define DEFAULT_MENU_TOGGLE_GAMEPAD_COMBO INPUT_COMBO_START_SELECT
+ #elif defined(_XBOX1) || defined(__PS3__) || defined(_XBOX360) || defined(DINGUX)
+ #define DEFAULT_MENU_TOGGLE_GAMEPAD_COMBO INPUT_COMBO_L3_R3
+-#elif defined(PS2) || defined(PSP)
++#elif defined(PS2)
+ #define DEFAULT_MENU_TOGGLE_GAMEPAD_COMBO INPUT_COMBO_HOLD_START
++#elif defined(PSP)
++#define DEFAULT_MENU_TOGGLE_GAMEPAD_COMBO INPUT_COMBO_L_R
+ #elif defined(VITA)
+ #define DEFAULT_MENU_TOGGLE_GAMEPAD_COMBO INPUT_COMBO_L1_R1_START_SELECT
+ #elif TARGET_OS_TV
+@@ -1232,7 +1253,7 @@
+ #define DEFAULT_OVERLAY_ABXY_METHOD 0
+ #define DEFAULT_OVERLAY_CONTACT_SCALE 100
+ 
+-#ifdef HAVE_LIBNX
++#if defined(HAVE_LIBNX) || defined(PSP)
+ #define DEFAULT_MENU_SWAP_OK_CANCEL_BUTTONS false
+ #else
+ #define DEFAULT_MENU_SWAP_OK_CANCEL_BUTTONS true
+@@ -1503,7 +1524,7 @@
+ 
+ /* Desired audio latency in milliseconds. Might not be honored
+  * if driver can't provide given latency. */
+-#if defined(ANDROID) || defined(RETROFW) || defined(MIYOO) || (defined(__EMSCRIPTEN__) && defined(HAVE_AL))
++#if defined(ANDROID) || defined(RETROFW) || defined(MIYOO) || defined(PSP) || (defined(__EMSCRIPTEN__) && defined(HAVE_AL))
+ /* For most Android devices, 64ms is way too low. */
+ #define DEFAULT_OUT_LATENCY 128
+ #define DEFAULT_IN_LATENCY 128
+diff --git a/configuration.c b/configuration.c
+index 3dba963..5b52f87 100644
+--- a/configuration.c
++++ b/configuration.c
+@@ -9548,6 +9548,71 @@ static bool config_load_conf(config_file_t *conf, const char *path,
+    if (size_settings)
+       free(size_settings);
+    first_load = false;
++#if defined(PSP) && !defined(HAVE_DYNAMIC)
++   /* Single-core PSP build (Muze1500): Japanese OK/Cancel
++    * orientation (Circle = OK, Cross = Cancel) at every config
++    * load -- startup, per-core override, and override unload.
++    * The build default alone is not enough: an existing
++    * PSP/GAME/Muze1500/RETROARCH/retroarch.cfg saved by an earlier build
++    * carries menu_swap_ok_cancel_buttons = "true" (western),
++    * which made the startup menu western while the per-core
++    * override made it Japanese after content load (device
++    * report 2026-12-19).  Forcing here fixes the startup menu
++    * without deleting or rewriting the user's config file; the
++    * menu toggle still works within a session but the next
++    * config load restores Japanese orientation. */
++   settings->bools.input_menu_swap_ok_cancel_buttons = false;
++   /* Remember Last Used Start Directory, persisted across
++    * restarts: the last content folder is stored in
++    * rgui_browser_directory (directory_menu_content) on
++    * content load (menu_cbs_ok.c).  Force the flag on here
++    * for the same reason as above -- an existing retroarch.cfg
++    * saved by an earlier build carries
++    * use_last_start_directory = "false", which would defeat
++    * the new default.  The menu toggle still works within a
++    * session; the next config load restores it. */
++   settings->bools.use_last_start_directory = true;
++   /* One-time display-defaults migration: earlier packages
++    * forced a 400x250 custom viewport with bilinear off via
++    * the per-core override, and those values could be baked
++    * into retroarch.cfg on save.  Apply the new initial
++    * defaults (integer scale, 1:1 PAR, bilinear on) once,
++    * then leave the settings entirely to the user. */
++   if (!filestream_exists(
++            "ms0:/PSP/GAME/Muze1500/RETROARCH/muze1500_display_defaults_v1"))
++   {
++      settings->bools.video_scale_integer = true;
++      settings->uints.video_aspect_ratio_idx =
++         ASPECT_RATIO_SQUARE;
++      settings->bools.video_smooth = true;
++      path_mkdir("ms0:/PSP/GAME/Muze1500/RETROARCH");
++      filestream_close(filestream_open(
++               "ms0:/PSP/GAME/Muze1500/RETROARCH/muze1500_display_defaults_v1",
++               RETRO_VFS_FILE_ACCESS_WRITE,
++               RETRO_VFS_FILE_ACCESS_HINT_NONE));
++   }
++   /* One-time menu-combo migration: earlier builds defaulted
++    * to hold-START (about 2 s); the Muze1500 default is now
++    * L+R together.  Apply once, then leave the setting to
++    * the user (Settings > Input > Hotkeys). */
++   if (!filestream_exists(
++            "ms0:/PSP/GAME/Muze1500/RETROARCH/muze1500_menu_combo_v1"))
++   {
++      settings->uints.input_menu_toggle_gamepad_combo =
++         INPUT_COMBO_L_R;
++      path_mkdir("ms0:/PSP/GAME/Muze1500/RETROARCH");
++      filestream_close(filestream_open(
++               "ms0:/PSP/GAME/Muze1500/RETROARCH/muze1500_menu_combo_v1",
++               RETRO_VFS_FILE_ACCESS_WRITE,
++               RETRO_VFS_FILE_ACCESS_HINT_NONE));
++   }
++   /* If the remembered folder no longer exists (card swapped,
++    * folder deleted), fall back to the default start location
++    * instead of opening an empty browser. */
++   if (   *settings->paths.directory_menu_content
++       && !path_is_directory(settings->paths.directory_menu_content))
++      *settings->paths.directory_menu_content = '\0';
++#endif
+    /* each port's deadzones, from the settings now loaded */
+    input_driver_deadzones_refresh();
+    return true;
+diff --git a/frontend/drivers/platform_psp.c b/frontend/drivers/platform_psp.c
+index 19a4a29..8e74eec 100644
+--- a/frontend/drivers/platform_psp.c
++++ b/frontend/drivers/platform_psp.c
+@@ -85,6 +85,60 @@ static char eboot_path[512]             = {0};
+ static char user_path[512]              = {0};
+ static enum frontend_fork psp_fork_mode = FRONTEND_FORK_NONE;
+ 
++#if !defined(VITA) && !defined(HAVE_DYNAMIC)
++/* Muze1500 single-core build: keep all user data under
++ * PSP/GAME/Muze1500/RETROARCH so a separately installed
++ * RetroArch PSP (PSP/RETROARCH) is never touched.
++ * One-time migration: if the dedicated config does not exist
++ * yet but an earlier Muze1500 build used the shared folder
++ * (its per-core CONFIG directory is the marker), copy the
++ * relevant files over.  The old folder is left as-is. */
++static void muze1500_migrate_user_data(const char *old_root,
++      const char *new_root)
++{
++   static const char *rel_paths[] = {
++      "retroarch.cfg",
++      "retroarch-core-options.cfg",
++      "muze1500_display_defaults_v1",
++      "content_history.lpl",
++      "content_favorites.lpl",
++      "content_image_history.lpl",
++      "content_music_history.lpl",
++      "content_video_history.lpl",
++      "CONFIG/Sharp MZ-1500 (Muze1500)",
++      "CONFIG/REMAPS/Sharp MZ-1500 (Muze1500)",
++      "SAVEFILES",
++      "SAVESTATES",
++      "SYSTEM",
++      "SCREENSHOTS",
++      "PLAYLISTS"
++   };
++   char src[512];
++   char dst[512];
++   size_t i;
++
++   fill_pathname_join(dst, new_root, "retroarch.cfg", sizeof(dst));
++   if (path_is_valid(dst))
++      return;
++   fill_pathname_join(src, old_root,
++         "CONFIG/Sharp MZ-1500 (Muze1500)", sizeof(src));
++   if (!path_is_directory(src))
++      return;
++
++   path_mkdir(new_root);
++   for (i = 0; i < sizeof(rel_paths) / sizeof(rel_paths[0]); i++)
++   {
++      fill_pathname_join(src, old_root, rel_paths[i], sizeof(src));
++      if (!path_is_valid(src))
++         continue;
++      fill_pathname_join(dst, new_root, rel_paths[i], sizeof(dst));
++      path_copy_tree(src, dst);
++   }
++   RARCH_LOG("[PSP]: Migrated Muze1500 user data %s -> %s.\n",
++         old_root, new_root);
++}
++#endif
++
+ static void frontend_psp_get_env_settings(int *argc, char *argv[],
+       void *args, void *params_data)
+ {
+@@ -152,11 +206,27 @@ static void frontend_psp_get_env_settings(int *argc, char *argv[],
+    }
+    else
+       strlcpy_lit(user_path, "ms0:/", sizeof(user_path));
+-   strlcat(user_path, "PSP/RETROARCH", sizeof(user_path));
+-   RARCH_LOG("[PSP]: Using %s for user data.\n", user_path);
+ 
+    fill_pathname_basedir(g_defaults.dirs[DEFAULT_DIR_PORT], argv[0],
+       sizeof(g_defaults.dirs[DEFAULT_DIR_PORT]));
++#ifndef HAVE_DYNAMIC
++   {
++      /* Single-core build: user data lives next to the EBOOT
++       * (PSP/GAME/Muze1500/RETROARCH), not in the shared
++       * PSP/RETROARCH folder other RetroArch installs use. */
++      char old_user_path[512];
++
++      strlcpy(old_user_path, user_path, sizeof(old_user_path));
++      strlcat(old_user_path, "PSP/RETROARCH", sizeof(old_user_path));
++      fill_pathname_join(user_path,
++            g_defaults.dirs[DEFAULT_DIR_PORT], "RETROARCH",
++            sizeof(user_path));
++      muze1500_migrate_user_data(old_user_path, user_path);
++   }
++#else
++   strlcat(user_path, "PSP/RETROARCH", sizeof(user_path));
++#endif
++   RARCH_LOG("[PSP]: Using %s for user data.\n", user_path);
+    /* bundle data*/
+    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE],
+       g_defaults.dirs[DEFAULT_DIR_PORT], "CORES",
+@@ -585,7 +655,11 @@ frontend_ctx_driver_t frontend_ctx_psp = {
+    frontend_psp_exitspawn,       /* exitspawn        */
+    NULL,                         /* process_args     */
+    frontend_psp_exec,            /* exec             */
+-#ifdef IS_SALAMANDER
++#if defined(IS_SALAMANDER) || !defined(HAVE_KERNEL_PRX)
++   /* Without kernel_functions.prx, frontend_psp_exec() cannot
++    * launch another executable, so do not claim fork support:
++    * claiming it makes core/content loads quit to the XMB.
++    * Single-core builds then load content in-process. */
+    NULL,                         /* set_fork         */
+ #else
+    frontend_psp_set_fork,        /* set_fork         */
+diff --git a/menu/cbs/menu_cbs_ok.c b/menu/cbs/menu_cbs_ok.c
+index 4ca4bd2..4e7312a 100644
+--- a/menu/cbs/menu_cbs_ok.c
++++ b/menu/cbs/menu_cbs_ok.c
+@@ -23,6 +23,7 @@
+ #include <compat/strl.h>
+ #include <array/rbuf.h>
+ #include <file/file_path.h>
++#include <file/config_file.h>
+ #include <file/archive_mount.h>
+ #include <encodings/crc32.h>
+ #include <string/stdstring.h>
+@@ -724,6 +725,47 @@ static void menu_driver_set_last_start_content(struct menu_state *menu_st, const
+    if (file_name && *file_name)
+       strlcpy(menu->last_start_content.file_name, file_name,
+             sizeof(menu->last_start_content.file_name));
++
++#if defined(PSP) && !defined(HAVE_DYNAMIC)
++   /* Persist the last content folder across restarts.
++    * Upstream keeps last_start_content in memory only
++    * ("Location will be reset to default upon restarting
++    * RetroArch"), and config_save_on_exit may never run if
++    * the user quits via the PSP HOME button.  So store the
++    * folder in rgui_browser_directory
++    * (settings->paths.directory_menu_content, the browser
++    * start directory) and write just those two keys into
++    * retroarch.cfg right away, at content-load time.
++    * Targeted edit of the existing file -- not a full
++    * config_save_file(), which could bake per-core override
++    * values into the main config. */
++   if (   *menu->last_start_content.directory
++       && path_is_directory(menu->last_start_content.directory))
++   {
++      const char *cfg_path = path_get(RARCH_PATH_CONFIG);
++
++      strlcpy(settings->paths.directory_menu_content,
++            menu->last_start_content.directory,
++            sizeof(settings->paths.directory_menu_content));
++
++      if (cfg_path && *cfg_path)
++      {
++         config_file_t *conf =
++            config_file_new_from_path_to_string(cfg_path);
++         if (!conf)
++            conf = config_file_new_alloc();
++         if (conf)
++         {
++            config_set_string(conf, "rgui_browser_directory",
++                  menu->last_start_content.directory);
++            config_set_string(conf, "use_last_start_directory",
++                  "true");
++            config_file_write(conf, cfg_path, true);
++            config_file_free(conf);
++         }
++      }
++   }
++#endif
+ }
+ 
+ static const char *menu_driver_get_last_start_file_name(void)
+diff --git a/menu/menu_displaylist.c b/menu/menu_displaylist.c
+index 06b019e..1b88db2 100644
+--- a/menu/menu_displaylist.c
++++ b/menu/menu_displaylist.c
+@@ -19886,12 +19886,25 @@ static bool menu_displaylist_ctl_internal(
+                }
+                else
+                {
++#if !defined(HAVE_DYNAMIC) && defined(PSP) && !defined(HAVE_KERNEL_PRX)
++                  /* Single-core PSP: dummy core clears
++                   * load_no_content after Close Content, and
++                   * the contentless tab needs HAVE_DYNAMIC. */
++                  if (true)
++#else
+                   if (sys_info && sys_info->load_no_content)
++#endif
+                      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
+                               MENU_ENUM_LABEL_START_CORE, PARSE_ACTION, false) == 0)
+                         count++;
+ 
+-#ifndef HAVE_DYNAMIC
++#if !defined(HAVE_DYNAMIC) && defined(PSP) && !defined(HAVE_KERNEL_PRX)
++                  /* Static single-core PSP build without kernel PRX:
++                   * Load Core is sealed regardless of config, since
++                   * switching cores would require forking another
++                   * executable. */
++                  if (false)
++#elif !defined(HAVE_DYNAMIC)
+                   if (frontend_driver_has_fork())
+ #endif
+                   {
+diff --git a/retroarch.c b/retroarch.c
+index 26e4865..1c20e58 100644
+--- a/retroarch.c
++++ b/retroarch.c
+@@ -11269,8 +11269,24 @@ bool retroarch_ctl(enum rarch_ctl_state state, void *data)
+                /* Check whether specified core and currently
+                 * loaded core are the same */
+                if (loaded_core_file && *loaded_core_file)
++               {
+                   if (string_is_equal(core_file, loaded_core_file))
+                      return true;
++#if !defined(HAVE_DYNAMIC)
++                  /* Static single-core build launched directly
++                   * (no salamander): path_libretro is empty or
++                   * "builtin" until a core is picked from the
++                   * list, yet the linked core is already the
++                   * running core. Report it as loaded so content
++                   * loads in-process instead of forking. */
++                  if (string_is_equal(loaded_core_file, "builtin"))
++                     return true;
++#endif
++               }
++#if !defined(HAVE_DYNAMIC)
++               else
++                  return true;
++#endif
+             }
+          }
+          return false;
+diff --git a/settings/settings_def_video_smooth.h b/settings/settings_def_video_smooth.h
+index 93e0e3f..89f804c 100644
+--- a/settings/settings_def_video_smooth.h
++++ b/settings/settings_def_video_smooth.h
+@@ -4,8 +4,17 @@
+  * matches SDESC_<kind>_ROW; row order is menu display order;
+  * h2json.py parses these rows for the Crowdin source upload. */
+ 
++/* PSP applies the filter live in psp_frame() via set_filtering;
++ * a full driver reinit there exits to the XMB. */
++#ifndef VIDEO_SMOOTH_CMD_TRIGGER
++#if defined(PSP)
++#define VIDEO_SMOOTH_CMD_TRIGGER CMD_EVENT_NONE
++#else
++#define VIDEO_SMOOTH_CMD_TRIGGER CMD_EVENT_REINIT
++#endif
++#endif
+ S_BOOL(video_smooth, VIDEO_SMOOTH,
+       "video_smooth",
+-      DEFAULT_VIDEO_SMOOTH, SD_FLAG_NONE, 0, CMD_EVENT_REINIT,
++      DEFAULT_VIDEO_SMOOTH, SD_FLAG_NONE, 0, VIDEO_SMOOTH_CMD_TRIGGER,
+       "Bilinear Filtering",
+       "Add a slight blur to the image to soften hard pixel edges. This option has very little impact on performance. Should be disabled if using shaders.")
